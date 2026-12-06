@@ -1,0 +1,298 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes"
+            },
+            {}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        224,
+        0
+      ],
+      "id": "a0d4f66f-db2b-4807-9fef-b1340abf02b1",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "https://api.github.com/repos/Sanika122003/n8n-ai-github-issue-triage/issues",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "open"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2026-03-10"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        0
+      ],
+      "id": "25eb5023-38da-4ba2-a98a-ea290bdbdd66",
+      "name": "HTTP Request",
+      "credentials": {
+        "githubApi": {
+          "id": "giC7l6Rt07xfBCXT",
+          "name": "GitHub account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "2ed0edfd-153d-4063-8f9e-690cf05b81ba",
+              "leftValue": "={{ !$json.pull_request && !($json.labels ?? []).some(label => label.name === 'triaged') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        0
+      ],
+      "id": "24ad8d75-c080-497f-a75a-3b604d637df2",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    model: \"gpt-4o-mini\",\n    temperature: 0.1,\n    max_tokens: 350,\n    response_format: {\n      type: \"json_object\"\n    },\n    messages: [\n      {\n        role: \"system\",\n        content: \"You are a software bug triage assistant. Analyse the GitHub issue and return ONLY valid JSON with exactly these keys: category (backend, frontend, database, authentication, or other), priority (high, medium, or low), severity (critical, major, or minor), confidence (high, medium, or low), needs_information (true or false), summary (one sentence), missing_details (array of strings), recommended_action (one sentence). Do not invent facts. Be concise.\"\n      },\n      {\n        role: \"user\",\n        content: \"Issue title: \" + $json.title +\n          \"\\nIssue description: \" + ($json.body || \"No description provided\")\n      }\n    ]\n  }\n}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        896,
+        -96
+      ],
+      "id": "8096f1e4-5836-42b3-8d64-2e713b495ddd",
+      "name": "AI Issue Analysis",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "axaBSeD7ZseKAddx",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Original GitHub issue comes from the IF node.\n// If your IF node is named differently (check the canvas), change 'If' below.\nconst issue = $('If').item.json;\n\n// OpenAI response comes directly from the previous node\nconst aiText = $json.choices[0].message.content;\n\nlet analysis;\ntry {\n  analysis = JSON.parse(aiText);\n} catch (e) {\n  analysis = {};\n}\n\nconst validCategories = [\"backend\", \"frontend\", \"database\", \"authentication\", \"other\"];\nconst validPriorities = [\"high\", \"medium\", \"low\"];\n\nconst category = validCategories.includes(analysis.category) ? analysis.category : \"other\";\nconst priority = validPriorities.includes(analysis.priority) ? analysis.priority : \"low\";\n\nconst labels = [category, `priority:${priority}`, \"triaged\"];\nif (analysis.needs_information === true) {\n  labels.push(\"needs-information\");\n}\n\nconst missing = Array.isArray(analysis.missing_details)\n  ? analysis.missing_details.join(\", \")\n  : \"\";\n\nconst comment = `## AI Issue Triage Report\n\n**Category:** ${category}\n**Priority:** ${priority}\n**Severity:** ${analysis.severity || \"Not determined\"}\n**Confidence:** ${analysis.confidence || \"Not specified\"}\n\n**Summary:**\n${analysis.summary || \"No summary provided.\"}\n\n**Missing information:**\n${missing || \"No missing information identified.\"}\n\n**Recommended action:**\n${analysis.recommended_action || \"Review the issue manually.\"}\n\n---\n*This report was generated automatically. Please review the AI assessment before making decisions.*`;\n\nreturn {\n  json: {\n    number: issue.number,\n    title: issue.title,\n    category,\n    priority,\n    labels,\n    triageComment: comment\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -96
+      ],
+      "id": "135ebfe7-2eec-48ab-aa4f-d7e4d4510460",
+      "name": "Parse AI Analysis"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/Sanika122003/n8n-ai-github-issue-triage/issues/{{ $json.number }}/labels",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { labels: $json.labels } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        -96
+      ],
+      "id": "6617187d-696f-4ee2-bfd1-e45234fb4015",
+      "name": "Add GitHub Labels",
+      "credentials": {
+        "githubApi": {
+          "id": "giC7l6Rt07xfBCXT",
+          "name": "GitHub account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/Sanika122003/n8n-ai-github-issue-triage/issues/{{ $('Parse AI Analysis').item.json.number }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { body: $('Parse AI Analysis').item.json.triageComment } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1568,
+        -96
+      ],
+      "id": "b010e69e-4627-4c33-8dae-e60ffa2e02da",
+      "name": "Post Triage Comment",
+      "credentials": {
+        "githubApi": {
+          "id": "giC7l6Rt07xfBCXT",
+          "name": "GitHub account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "AI Issue Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Issue Analysis": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Analysis": {
+      "main": [
+        [
+          {
+            "node": "Add GitHub Labels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add GitHub Labels": {
+      "main": [
+        [
+          {
+            "node": "Post Triage Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "4ae3551496e8e51c9b1e103277e889d7434e8ab46830595bcefe04c26f6b7573"
+  }
+}
